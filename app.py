@@ -21,6 +21,16 @@ st.markdown(
 .chat-row { display: flex; align-items: flex-start; margin-bottom: 15px; width: 100%; }
 .chat-row.user { flex-direction: row-reverse; }
 .avatar { width: 42px; height: 42px; border-radius: 50%; object-fit: cover; background-color: #f0f2f5; margin: 0 10px; box-shadow: 0 2px 4px rgba(0,0,0,0.15); flex-shrink: 0; }
+.avatar-circle-preview {
+    width: 96px;
+    height: 96px;
+    border-radius: 50%;
+    object-fit: cover;
+    border: 2px solid #84eb63;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.18);
+    display: block;
+    margin: 6px auto 10px auto;
+}
 .bubble-container { max-width: 75%; }
 .sender-name { font-size: 12px; color: #666; margin-bottom: 3px; }
 .chat-row.user .sender-name { text-align: right; }
@@ -46,7 +56,7 @@ st.sidebar.markdown("### 🖼️ キャラクターアイコン設定")
 default_ai_icon = "https://api.iconify.design/noto:girl.svg"
 user_default_icon = "https://api.iconify.design/noto:boy.svg"
 
-# セッションステートの初期化（永続保持）
+# アイコン用セッションステートの初期化（永続保持）
 if "yuuka_avatar" not in st.session_state:
   st.session_state.yuuka_avatar = default_ai_icon
 if "aoi_avatar" not in st.session_state:
@@ -56,52 +66,101 @@ if "noa_avatar" not in st.session_state:
 if "user_avatar" not in st.session_state:
   st.session_state.user_avatar = user_default_icon
 
+# ベース画像（着せ替え・シーン生成用の元絵：トリミングなし）のセッション保持
+if "yuuka_base_image" not in st.session_state:
+  st.session_state.yuuka_base_image = None
+if "aoi_base_image" not in st.session_state:
+  st.session_state.aoi_base_image = None
+if "noa_base_image" not in st.session_state:
+  st.session_state.noa_base_image = None
 
-# 画像のアスペクト比を維持して綺麗に正方形クロップする関数
-def process_avatar_fixed(uploaded_file, default_url, key_prefix):
+
+def image_to_data_url(pil_image, img_format="JPEG", quality=90):
+  buffered = io.BytesIO()
+  save_fmt = "PNG" if img_format.upper() == "PNG" else "JPEG"
+  if save_fmt == "JPEG":
+    pil_image.convert("RGB").save(buffered, format="JPEG", quality=quality)
+    mime = "image/jpeg"
+  else:
+    pil_image.save(buffered, format="PNG")
+    mime = "image/png"
+  encoded = base64.b64encode(buffered.getvalue()).decode("utf-8")
+  return f"data:{mime};base64,{encoded}"
+
+
+def process_avatar_easy(uploaded_file, default_url, key_prefix):
+  """丸枠プレビュー付きでズーム・上下左右位置を直感的に調整して正方形化する関数"""
   if uploaded_file is not None:
     try:
-      image = Image.open(uploaded_file)
-      image = image.convert("RGB")
+      image = Image.open(uploaded_file).convert("RGB")
       width, height = image.size
-      st.sidebar.markdown(f"**{uploaded_file.name} の調整**")
+      st.sidebar.markdown(f"**{uploaded_file.name} の○枠調整**")
+
+      # 1.0 で短辺基準の枠、大きくすると拡大（ズームイン）、1.0未満で少し引き気味にもできる
       zoom = st.sidebar.slider(
-          "ズーム (拡大)",
-          1.0,
+          "ズーム（拡大・縮小）",
+          0.7,
           3.0,
-          1.2,
-          0.1,
+          1.0,
+          0.05,
           key=f"{key_prefix}_zoom",
       )
+      pos_x_pct = st.sidebar.slider(
+          "左右の位置（%）",
+          0,
+          100,
+          50,
+          1,
+          key=f"{key_prefix}_pos_x",
+      )
+      pos_y_pct = st.sidebar.slider(
+          "上下の位置（%）",
+          0,
+          100,
+          50,
+          1,
+          key=f"{key_prefix}_pos_y",
+      )
+
       min_side = min(width, height)
-      crop_size = int(min_side / zoom)
-      max_x = max(0, width - crop_size)
-      max_y = max(0, height - crop_size)
-      offset_x = (
-          st.sidebar.slider(
-              "左右の位置", 0, max(1, max_x), max_x // 2, key=f"{key_prefix}_x"
-          )
-          if max_x > 0
-          else 0
-      )
-      offset_y = (
-          st.sidebar.slider(
-              "上下の位置", 0, max(1, max_y), max_y // 2, key=f"{key_prefix}_y"
-          )
-          if max_y > 0
-          else 0
-      )
-      cropped = image.crop((
-          offset_x,
-          offset_y,
-          offset_x + crop_size,
-          offset_y + crop_size,
-      ))
+      crop_size = max(16, int(min_side / zoom))
+
+      if crop_size <= width:
+        max_x = width - crop_size
+        left = int(max_x * (pos_x_pct / 100.0))
+        cropped = image.crop((left, 0, left + crop_size, min(height, crop_size)))
+        if cropped.height < crop_size:
+          canvas = Image.new("RGB", (crop_size, crop_size), (255, 255, 255))
+          top_pad = int((crop_size - cropped.height) * (pos_y_pct / 100.0))
+          canvas.paste(cropped, (0, top_pad))
+          cropped = canvas
+      else:
+        # 縮小（zoom < 1.0）で枠が元画像より大きい場合は余白をつけて縮小表示
+        canvas = Image.new("RGB", (crop_size, crop_size), (255, 255, 255))
+        paste_x = int((crop_size - width) * (pos_x_pct / 100.0))
+        paste_y = int((crop_size - height) * (pos_y_pct / 100.0))
+        canvas.paste(image, (paste_x, paste_y))
+        cropped = canvas
+
+      if crop_size <= height and cropped.size == (crop_size, crop_size):
+        max_y = max(0, height - crop_size)
+        top = int(max_y * (pos_y_pct / 100.0))
+        left = (
+            int(max(0, width - crop_size) * (pos_x_pct / 100.0))
+            if width >= crop_size
+            else 0
+        )
+        cropped = image.crop((left, top, left + crop_size, top + crop_size))
+
       cropped = cropped.resize((200, 200), Image.Resampling.LANCZOS)
-      buffered = io.BytesIO()
-      cropped.save(buffered, format="JPEG")
-      encoded = base64.b64encode(buffered.getvalue()).decode("utf-8")
-      return f"data:image/jpeg;base64,{encoded}"
+      data_url = image_to_data_url(cropped, img_format="JPEG", quality=90)
+
+      # ○枠のリアルタイムプレビューを表示
+      st.sidebar.markdown(
+          f'<img src="{data_url}" class="avatar-circle-preview" alt="丸枠プレビュー">',
+          unsafe_allow_html=True,
+      )
+      return data_url
     except Exception:
       bytes_data = uploaded_file.getvalue()
       encoded = base64.b64encode(bytes_data).decode("utf-8")
@@ -109,7 +168,7 @@ def process_avatar_fixed(uploaded_file, default_url, key_prefix):
   return default_url
 
 
-# 各ファイルアップローダーの配置
+# 各アイコンアップローダーの配置
 yuuka_icon_file = st.sidebar.file_uploader(
     "ユウカのアイコン", type=["png", "jpg", "jpeg"], key="yuuka_up"
 )
@@ -125,21 +184,57 @@ user_icon_file = st.sidebar.file_uploader(
 
 # 新しくファイルがアップロードされた場合のみセッションを更新する（保持する仕様）
 if yuuka_icon_file is not None:
-  st.session_state.yuuka_avatar = process_avatar_fixed(
+  st.session_state.yuuka_avatar = process_avatar_easy(
       yuuka_icon_file, st.session_state.yuuka_avatar, "yuuka"
   )
 if aoi_icon_file is not None:
-  st.session_state.aoi_avatar = process_avatar_fixed(
+  st.session_state.aoi_avatar = process_avatar_easy(
       aoi_icon_file, st.session_state.aoi_avatar, "aoi"
   )
 if noa_icon_file is not None:
-  st.session_state.noa_avatar = process_avatar_fixed(
+  st.session_state.noa_avatar = process_avatar_easy(
       noa_icon_file, st.session_state.noa_avatar, "noa"
   )
 if user_icon_file is not None:
-  st.session_state.user_avatar = process_avatar_fixed(
+  st.session_state.user_avatar = process_avatar_easy(
       user_icon_file, st.session_state.user_avatar, "user"
   )
+
+# ベース画像（着せ替え・シーン生成用の元絵：トリミングなし）
+st.sidebar.markdown("---")
+st.sidebar.markdown("### 🎨 ベース画像設定（着せ替え・シーン用）")
+st.sidebar.caption("トリミングなしでそのまま保持します。差し替えでキャラ変更も可能。")
+
+yuuka_base_file = st.sidebar.file_uploader(
+    "ユウカのベース画像", type=["png", "jpg", "jpeg"], key="yuuka_base_up"
+)
+aoi_base_file = st.sidebar.file_uploader(
+    "アオイのベース画像", type=["png", "jpg", "jpeg"], key="aoi_base_up"
+)
+noa_base_file = st.sidebar.file_uploader(
+    "ノアのベース画像", type=["png", "jpg", "jpeg"], key="noa_base_up"
+)
+
+if yuuka_base_file is not None:
+  st.session_state.yuuka_base_image = image_to_data_url(
+      Image.open(yuuka_base_file), img_format="JPEG", quality=92
+  )
+if aoi_base_file is not None:
+  st.session_state.aoi_base_image = image_to_data_url(
+      Image.open(aoi_base_file), img_format="JPEG", quality=92
+  )
+if noa_base_file is not None:
+  st.session_state.noa_base_image = image_to_data_url(
+      Image.open(noa_base_file), img_format="JPEG", quality=92
+  )
+
+for label, key_name in [
+    ("ユウカ", "yuuka_base_image"),
+    ("アオイ", "aoi_base_image"),
+    ("ノア", "noa_base_image"),
+]:
+  if st.session_state.get(key_name):
+    st.sidebar.caption(f"✅ {label}のベース画像：登録済み")
 
 
 def get_character_avatar(char_name):
@@ -152,6 +247,18 @@ def get_character_avatar(char_name):
     return st.session_state.yuuka_avatar
   else:
     return st.session_state.yuuka_avatar
+
+
+def get_character_base_image(char_name):
+  c_name = str(char_name).strip()
+  if "アオイ" in c_name:
+    return st.session_state.aoi_base_image
+  elif "ノア" in c_name:
+    return st.session_state.noa_base_image
+  elif "ユウカ" in c_name:
+    return st.session_state.yuuka_base_image
+  else:
+    return st.session_state.yuuka_base_image
 
 
 if st.sidebar.button("🗑️ チャット履歴をクリア"):
@@ -201,7 +308,6 @@ def parse_ai_items(content):
 
 
 def build_image_url(detected_name, custom_img, fixed_seed=None):
-  current_avatar = get_character_avatar(detected_name)
   if not custom_img:
     return ""
 
@@ -213,26 +319,32 @@ def build_image_url(detected_name, custom_img, fixed_seed=None):
     return clean_val.split(" ")[0]
 
   c_name = str(detected_name).strip()
+  has_base_image = bool(get_character_base_image(c_name))
+
   anime_2d_base = (
       "2d anime illustration, crisp dark outlines, cel shaded anime, "
       "big expressive anime eyes, soft blush, warm cozy lighting, "
       "not 3d, not realistic"
   )
 
-  if "アオイ" in c_name:
-    char_base = (
-        f"{anime_2d_base}, Japanese woman, short dark bob hair, purple eyes"
-    )
-  elif "ノア" in c_name:
-    char_base = (
-        f"{anime_2d_base}, Japanese half woman, long dark purple half-up hair, purple eyes"
-    )
+  # ベース画像が登録されている場合は固定の見た目指定を押し付けず、シーン描写を優先
+  if has_base_image:
+    combined_prompt = f"{clean_val}, {anime_2d_base}, consistent character appearance"
   else:
-    char_base = (
-        f"{anime_2d_base}, Japanese woman, long wavy brown hair, flower hair clip, amber eyes"
-    )
+    if "アオイ" in c_name:
+      char_base = (
+          f"{anime_2d_base}, Japanese woman, short dark bob hair, purple eyes"
+      )
+    elif "ノア" in c_name:
+      char_base = (
+          f"{anime_2d_base}, Japanese half woman, long dark purple half-up hair, purple eyes"
+      )
+    else:
+      char_base = (
+          f"{anime_2d_base}, Japanese woman, long wavy brown hair, flower hair clip, amber eyes"
+      )
+    combined_prompt = f"{clean_val}, {char_base}"
 
-  combined_prompt = f"{clean_val}, {char_base}"
   encoded_prompt = urllib.parse.quote(combined_prompt)
   seed_val = fixed_seed if fixed_seed is not None else random.randint(1, 999999999)
   return (
