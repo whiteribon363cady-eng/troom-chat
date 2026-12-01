@@ -5,9 +5,10 @@ import os
 import random
 import re
 import urllib.parse
+
+from PIL import Image
 import requests
 import streamlit as st
-from PIL import Image
 
 # ページの設定
 st.set_page_config(
@@ -18,9 +19,25 @@ st.set_page_config(
 st.markdown(
     """
 <style>
-.chat-row { display: flex; align-items: flex-start; margin-bottom: 15px; width: 100%; }
-.chat-row.user { flex-direction: row-reverse; }
-.avatar { width: 42px; height: 42px; border-radius: 50%; object-fit: cover; background-color: #f0f2f5; margin: 0 10px; box-shadow: 0 2px 4px rgba(0,0,0,0.15); flex-shrink: 0; }
+.chat-row {
+    display: flex;
+    align-items: flex-start;
+    margin-bottom: 15px;
+    width: 100%;
+}
+.chat-row.user {
+    flex-direction: row-reverse;
+}
+.avatar {
+    width: 42px;
+    height: 42px;
+    border-radius: 50%;
+    object-fit: cover;
+    background-color: #f0f2f5;
+    margin: 0 10px;
+    box-shadow: 0 2px 4px rgba(0,0,0,0.15);
+    flex-shrink: 0;
+}
 .avatar-circle-preview {
     width: 96px;
     height: 96px;
@@ -31,25 +48,96 @@ st.markdown(
     display: block;
     margin: 6px auto 10px auto;
 }
-.bubble-container { max-width: 75%; }
-.sender-name { font-size: 12px; color: #666; margin-bottom: 3px; }
-.chat-row.user .sender-name { text-align: right; }
-.bubble { padding: 10px 14px; border-radius: 15px; font-size: 15px; line-height: 1.5; word-break: break-all; position: relative; }
-.chat-row.ai .bubble { background-color: #ffffff; color: #333; border-top-left-radius: 2px; box-shadow: 0 1px 2px rgba(0,0,0,0.1); }
-.chat-row.user .bubble { background-color: #84eb63; color: #000; border-top-right-radius: 2px; box-shadow: 0 1px 2px rgba(0,0,0,0.1); }
-.chat-img-container { position: relative; width: 100%; margin-top: 8px; margin-bottom: 8px; }
-.chat-img { width: 100%; max-height: 280px; object-fit: cover; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+.bubble-container {
+    max-width: 75%;
+}
+.sender-name {
+    font-size: 12px;
+    color: #666;
+    margin-bottom: 3px;
+}
+.chat-row.user .sender-name {
+    text-align: right;
+}
+.bubble {
+    padding: 10px 14px;
+    border-radius: 15px;
+    font-size: 15px;
+    line-height: 1.5;
+    word-break: break-all;
+    position: relative;
+}
+.chat-row.ai .bubble {
+    background-color: #ffffff;
+    color: #333;
+    border-top-left-radius: 2px;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.1);
+}
+.chat-row.user .bubble {
+    background-color: #84eb63;
+    color: #000;
+    border-top-right-radius: 2px;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.1);
+}
+.chat-img-container {
+    position: relative;
+    width: 100%;
+    margin-top: 8px;
+    margin-bottom: 8px;
+}
+.chat-img {
+    width: 100%;
+    max-height: 280px;
+    object-fit: cover;
+    border-radius: 10px;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+}
 </style>
 """,
     unsafe_allow_html=True,
 )
 
+
+def get_secret_or_env(key_name: str, default: str = "") -> str:
+  try:
+    if key_name in st.secrets and st.secrets[key_name]:
+      return str(st.secrets[key_name])
+  except Exception:
+    pass
+  return os.environ.get(key_name, default)
+
+
 # サイドバー：設定メニュー
 st.sidebar.markdown("## ⚙️ 設定メニュー")
-api_key = st.sidebar.text_input(
-    "Dify APIキー", type="password", value="app-pAwP6UDpxXlomy9C7nqG5t8Q"
+default_dify_key = get_secret_or_env(
+    "DIFY_API_KEY", "app-pAwP6UDpxXlomy9C7nqG5t8Q"
 )
-api_base_url = st.sidebar.text_input("API Base URL", value="https://api.dify.ai/v1")
+default_dify_base = get_secret_or_env(
+    "DIFY_API_BASE_URL", "https://api.dify.ai/v1"
+)
+default_fal_key = get_secret_or_env("FAL_KEY", "")
+default_fal_endpoint = get_secret_or_env(
+    "FAL_EDIT_ENDPOINT", "https://fal.run/fal-ai/flux-pro/kontext"
+)
+
+api_key = st.sidebar.text_input(
+    "Dify APIキー", type="password", value=default_dify_key
+)
+api_base_url = st.sidebar.text_input("API Base URL", value=default_dify_base)
+
+st.sidebar.markdown("---")
+st.sidebar.markdown("### ✨ fal.ai 着せ替え・編集API設定")
+fal_api_key = st.sidebar.text_input(
+    "fal.ai APIキー",
+    type="password",
+    value=default_fal_key,
+    help="ベース画像を参照して着せ替え・シーン生成を行うときに使用します。",
+)
+fal_endpoint = st.sidebar.text_input(
+    "fal.ai エンドポイントURL",
+    value=default_fal_endpoint,
+    help="例: https://fal.run/fal-ai/flux-pro/kontext",
+)
 
 st.sidebar.markdown("---")
 st.sidebar.markdown("### 🖼️ キャラクターアイコン設定")
@@ -95,8 +183,6 @@ def process_avatar_easy(uploaded_file, default_url, key_prefix):
       image = Image.open(uploaded_file).convert("RGB")
       width, height = image.size
       st.sidebar.markdown(f"**{uploaded_file.name} の○枠調整**")
-
-      # 1.0 で短辺基準の枠、大きくすると拡大（ズームイン）、1.0未満で少し引き気味にもできる
       zoom = st.sidebar.slider(
           "ズーム（拡大・縮小）",
           0.7,
@@ -121,10 +207,8 @@ def process_avatar_easy(uploaded_file, default_url, key_prefix):
           1,
           key=f"{key_prefix}_pos_y",
       )
-
       min_side = min(width, height)
       crop_size = max(16, int(min_side / zoom))
-
       if crop_size <= width:
         max_x = width - crop_size
         left = int(max_x * (pos_x_pct / 100.0))
@@ -135,7 +219,6 @@ def process_avatar_easy(uploaded_file, default_url, key_prefix):
           canvas.paste(cropped, (0, top_pad))
           cropped = canvas
       else:
-        # 縮小（zoom < 1.0）で枠が元画像より大きい場合は余白をつけて縮小表示
         canvas = Image.new("RGB", (crop_size, crop_size), (255, 255, 255))
         paste_x = int((crop_size - width) * (pos_x_pct / 100.0))
         paste_y = int((crop_size - height) * (pos_y_pct / 100.0))
@@ -154,8 +237,6 @@ def process_avatar_easy(uploaded_file, default_url, key_prefix):
 
       cropped = cropped.resize((200, 200), Image.Resampling.LANCZOS)
       data_url = image_to_data_url(cropped, img_format="JPEG", quality=90)
-
-      # ○枠のリアルタイムプレビューを表示
       st.sidebar.markdown(
           f'<img src="{data_url}" class="avatar-circle-preview" alt="丸枠プレビュー">',
           unsafe_allow_html=True,
@@ -182,7 +263,6 @@ user_icon_file = st.sidebar.file_uploader(
     "自分のアイコン", type=["png", "jpg", "jpeg"], key="user_up"
 )
 
-# 新しくファイルがアップロードされた場合のみセッションを更新する（保持する仕様）
 if yuuka_icon_file is not None:
   st.session_state.yuuka_avatar = process_avatar_easy(
       yuuka_icon_file, st.session_state.yuuka_avatar, "yuuka"
@@ -203,7 +283,9 @@ if user_icon_file is not None:
 # ベース画像（着せ替え・シーン生成用の元絵：トリミングなし）
 st.sidebar.markdown("---")
 st.sidebar.markdown("### 🎨 ベース画像設定（着せ替え・シーン用）")
-st.sidebar.caption("トリミングなしでそのまま保持します。差し替えでキャラ変更も可能。")
+st.sidebar.caption(
+    "トリミングなしでそのまま保持します。差し替えでキャラ変更も可能。"
+)
 
 yuuka_base_file = st.sidebar.file_uploader(
     "ユウカのベース画像", type=["png", "jpg", "jpeg"], key="yuuka_base_up"
@@ -272,7 +354,6 @@ if "messages" not in st.session_state:
 def parse_ai_items(content):
   raw_content = str(content)
   parsed_list = []
-
   try:
     start_idx = raw_content.find("[")
     end_idx = raw_content.rfind("]")
@@ -284,7 +365,9 @@ def parse_ai_items(content):
 
   if not isinstance(parsed_list, list) or not parsed_list:
     try:
-      cleaned = re.sub(r"<think>.*?</think>", "", raw_content, flags=re.DOTALL)
+      cleaned = re.sub(
+          r"<think>.*?</think>", "", raw_content, flags=re.DOTALL
+      )
       start_idx = cleaned.find("{")
       end_idx = cleaned.rfind("}")
       if start_idx != -1 and end_idx != -1 and end_idx > start_idx:
@@ -296,7 +379,9 @@ def parse_ai_items(content):
       pass
 
   if not parsed_list:
-    cleaned = re.sub(r"<think>.*?</think>", "", raw_content, flags=re.DOTALL).strip()
+    cleaned = re.sub(
+        r"<think>.*?</think>", "", raw_content, flags=re.DOTALL
+    ).strip()
     detected_name = "ユウカ"
     if "アオイ" in cleaned:
       detected_name = "アオイ"
@@ -307,7 +392,56 @@ def parse_ai_items(content):
   return parsed_list
 
 
-def build_image_url(detected_name, custom_img, fixed_seed=None):
+def call_fal_image_edit(
+    base_image_data_url: str,
+    scene_prompt: str,
+    api_key_val: str,
+    endpoint_url: str,
+) -> str:
+  """ベース画像(Data URL)とシーン描写をfal.aiの画像編集APIへ送り、生成画像URLを返す"""
+  if not base_image_data_url or not api_key_val or not endpoint_url:
+    return ""
+
+  headers = {
+      "Authorization": f"Key {api_key_val.strip()}",
+      "Content-Type": "application/json",
+  }
+  payload = {
+      "image_url": base_image_data_url,
+      "prompt": (
+          f"{scene_prompt}, keep the exact same character face, hairstyle, "
+          "hair color, and identity as the reference image, 2d anime style"
+      ),
+  }
+
+  try:
+    res = requests.post(
+        endpoint_url.strip(), headers=headers, json=payload, timeout=90
+    )
+    if res.status_code == 200:
+      data = res.json()
+      images = data.get("images")
+      if isinstance(images, list) and images:
+        first = images[0]
+        if isinstance(first, dict) and first.get("url"):
+          return str(first["url"])
+        if isinstance(first, str):
+          return first
+      for key_name in ("image_url", "output", "url"):
+        if isinstance(data.get(key_name), str) and data.get(key_name):
+          return str(data[key_name])
+  except Exception:
+    pass
+  return ""
+
+
+def build_image_url(
+    detected_name,
+    custom_img,
+    fixed_seed=None,
+    fal_key_val="",
+    fal_endpoint_val="",
+):
   if not custom_img:
     return ""
 
@@ -319,17 +453,26 @@ def build_image_url(detected_name, custom_img, fixed_seed=None):
     return clean_val.split(" ")[0]
 
   c_name = str(detected_name).strip()
-  has_base_image = bool(get_character_base_image(c_name))
+  base_img = get_character_base_image(c_name)
 
+  # ベース画像＆fal.aiキーがある場合は参照画像付き編集を優先
+  if base_img and fal_key_val and fal_endpoint_val:
+    edited_url = call_fal_image_edit(
+        base_img, clean_val, fal_key_val, fal_endpoint_val
+    )
+    if edited_url:
+      return edited_url
+
+  # 未設定・失敗時は従来のPollinations URLへフォールバック
   anime_2d_base = (
       "2d anime illustration, crisp dark outlines, cel shaded anime, "
       "big expressive anime eyes, soft blush, warm cozy lighting, "
       "not 3d, not realistic"
   )
-
-  # ベース画像が登録されている場合は固定の見た目指定を押し付けず、シーン描写を優先
-  if has_base_image:
-    combined_prompt = f"{clean_val}, {anime_2d_base}, consistent character appearance"
+  if base_img:
+    combined_prompt = (
+        f"{clean_val}, {anime_2d_base}, consistent character appearance"
+    )
   else:
     if "アオイ" in c_name:
       char_base = (
@@ -337,25 +480,30 @@ def build_image_url(detected_name, custom_img, fixed_seed=None):
       )
     elif "ノア" in c_name:
       char_base = (
-          f"{anime_2d_base}, Japanese half woman, long dark purple half-up hair, purple eyes"
+          f"{anime_2d_base}, Japanese half woman, long dark purple half-up hair,"
+          " purple eyes"
       )
     else:
       char_base = (
-          f"{anime_2d_base}, Japanese woman, long wavy brown hair, flower hair clip, amber eyes"
+          f"{anime_2d_base}, Japanese woman, long wavy brown hair, flower hair"
+          " clip, amber eyes"
       )
     combined_prompt = f"{clean_val}, {char_base}"
 
   encoded_prompt = urllib.parse.quote(combined_prompt)
-  seed_val = fixed_seed if fixed_seed is not None else random.randint(1, 999999999)
+  seed_val = (
+      fixed_seed if fixed_seed is not None else random.randint(1, 999999999)
+  )
   return (
       f"https://image.pollinations.ai/prompt/{encoded_prompt}"
       f"?width=800&height=600&nologo=true&seed={seed_val}"
   )
 
 
-def prepare_ai_message_record(content):
+def prepare_ai_message_record(content, fal_key_val="", fal_endpoint_val=""):
   parsed_list = parse_ai_items(content)
   items_data = []
+
   for idx, item in enumerate(parsed_list):
     if not isinstance(item, dict):
       continue
@@ -365,6 +513,7 @@ def prepare_ai_message_record(content):
     ).strip()
     if not display_text:
       display_text = str(item)
+
     for marker in ["👗", "✨", "📍", "Time:", "Outfit:"]:
       if marker in display_text:
         display_text = display_text.split(marker)[0].strip()
@@ -377,7 +526,11 @@ def prepare_ai_message_record(content):
     img_url = ""
     if idx == 0 and custom_img:
       img_url = build_image_url(
-          detected_name, custom_img, fixed_seed=random.randint(1, 999999999)
+          detected_name,
+          custom_img,
+          fixed_seed=random.randint(1, 999999999),
+          fal_key_val=fal_key_val,
+          fal_endpoint_val=fal_endpoint_val,
       )
 
     items_data.append({
@@ -395,14 +548,12 @@ def render_prepared_ai_message(msg):
     display_text = item.get("text", "")
     image_url = item.get("image_url", "")
     current_avatar = get_character_avatar(detected_name)
-
     img_html = (
         f'<div class="chat-img-container"><img src="{image_url}"'
         f' class="chat-img" onerror="this.style.display=\'none\';"></div>'
         if image_url
         else ""
     )
-
     st.markdown(
         f"""
         <div class="chat-row ai">
@@ -471,16 +622,20 @@ if prompt := st.chat_input("メッセージを入力... (ユウカ、アオイ�
         response = requests.post(
             f"{api_base_url}/chat-messages", headers=headers, json=payload
         )
-        if response.status_code == 200:
-          res_data = response.json()
-          answer = res_data.get("answer", "（応答がありませんでした）")
-          ai_record = prepare_ai_message_record(answer)
-          st.session_state.messages.append(ai_record)
-          st.rerun()
-        else:
-          st.error(
-              f"APIエラーが発生しました (ステータスコード:"
-              f" {response.status_code}): {response.text}"
-          )
+      if response.status_code == 200:
+        res_data = response.json()
+        answer = res_data.get("answer", "（応答がありませんでした）")
+        ai_record = prepare_ai_message_record(
+            answer,
+            fal_key_val=fal_api_key,
+            fal_endpoint_val=fal_endpoint,
+        )
+        st.session_state.messages.append(ai_record)
+        st.rerun()
+      else:
+        st.error(
+            f"APIエラーが発生しました (ステータスコード:"
+            f" {response.status_code}): {response.text}"
+        )
     except Exception as e:
       st.error(f"通信エラーが発生しました: {e}")
