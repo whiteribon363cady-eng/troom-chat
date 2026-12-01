@@ -64,7 +64,8 @@ st.markdown(
     border-radius: 15px;
     font-size: 15px;
     line-height: 1.5;
-    word-break: break-all;
+    word-break: break-word;
+    overflow-wrap: anywhere;
     position: relative;
 }
 .chat-row.ai .bubble {
@@ -101,14 +102,16 @@ st.markdown(
 def get_secret_or_env(key_name: str, default: str = "") -> str:
   try:
     if key_name in st.secrets and st.secrets[key_name]:
-      return str(st.secrets[key_name])
+      return str(st.secrets[key_name]).strip()
   except Exception:
     pass
-  return os.environ.get(key_name, default)
+  env_val = os.environ.get(key_name, "")
+  if env_val:
+    return str(env_val).strip()
+  return default
 
 
-# サイドバー：設定メニュー
-st.sidebar.markdown("## ⚙️ 設定メニュー")
+# セッション状態の初期化（キー・アイコン・ベース画像・チャット履歴）
 default_dify_key = get_secret_or_env(
     "DIFY_API_KEY", "app-pAwP6UDpxXlomy9C7nqG5t8Q"
 )
@@ -120,31 +123,14 @@ default_fal_endpoint = get_secret_or_env(
     "FAL_EDIT_ENDPOINT", "https://fal.run/fal-ai/flux-pro/kontext"
 )
 
-api_key = st.sidebar.text_input(
-    "Dify APIキー", type="password", value=default_dify_key
-)
-api_base_url = st.sidebar.text_input("API Base URL", value=default_dify_base)
+if "saved_fal_key" not in st.session_state:
+  st.session_state.saved_fal_key = default_fal_key
+if "saved_fal_endpoint" not in st.session_state:
+  st.session_state.saved_fal_endpoint = default_fal_endpoint
 
-st.sidebar.markdown("---")
-st.sidebar.markdown("### ✨ fal.ai 着せ替え・編集API設定")
-fal_api_key = st.sidebar.text_input(
-    "fal.ai APIキー",
-    type="password",
-    value=default_fal_key,
-    help="ベース画像を参照して着せ替え・シーン生成を行うときに使用します。",
-)
-fal_endpoint = st.sidebar.text_input(
-    "fal.ai エンドポイントURL",
-    value=default_fal_endpoint,
-    help="例: https://fal.run/fal-ai/flux-pro/kontext",
-)
-
-st.sidebar.markdown("---")
-st.sidebar.markdown("### 🖼️ キャラクターアイコン設定")
 default_ai_icon = "https://api.iconify.design/noto:girl.svg"
 user_default_icon = "https://api.iconify.design/noto:boy.svg"
 
-# アイコン用セッションステートの初期化（永続保持）
 if "yuuka_avatar" not in st.session_state:
   st.session_state.yuuka_avatar = default_ai_icon
 if "aoi_avatar" not in st.session_state:
@@ -154,13 +140,62 @@ if "noa_avatar" not in st.session_state:
 if "user_avatar" not in st.session_state:
   st.session_state.user_avatar = user_default_icon
 
-# ベース画像（着せ替え・シーン生成用の元絵：トリミングなし）のセッション保持
 if "yuuka_base_image" not in st.session_state:
   st.session_state.yuuka_base_image = None
 if "aoi_base_image" not in st.session_state:
   st.session_state.aoi_base_image = None
 if "noa_base_image" not in st.session_state:
   st.session_state.noa_base_image = None
+
+if "messages" not in st.session_state:
+  st.session_state.messages = []
+
+
+# サイドバー：設定メニュー
+st.sidebar.markdown("## ⚙️ 設定メニュー")
+api_key = st.sidebar.text_input(
+    "Dify APIキー", type="password", value=default_dify_key
+)
+api_base_url = st.sidebar.text_input("API Base URL", value=default_dify_base)
+
+st.sidebar.markdown("---")
+st.sidebar.markdown("### ✨ fal.ai 着せ替え・編集API設定")
+st.sidebar.caption(
+    "Streamlit Secrets に FAL_KEY を登録すると再読み込みや携帯利用でも保持されます。"
+)
+fal_key_input = st.sidebar.text_input(
+    "fal.ai APIキー",
+    type="password",
+    value=st.session_state.saved_fal_key,
+    help="ベース画像を参照して着せ替え・シーン生成を行うときに使用します。",
+)
+fal_endpoint_input = st.sidebar.text_input(
+    "fal.ai エンドポイントURL",
+    value=st.session_state.saved_fal_endpoint,
+    help="例: https://fal.run/fal-ai/flux-pro/kontext",
+)
+
+# 入力された値をセッションにも保持（Secrets優先、未設定時は手入力値を採用）
+if fal_key_input.strip():
+  st.session_state.saved_fal_key = fal_key_input.strip()
+if fal_endpoint_input.strip():
+  st.session_state.saved_fal_endpoint = fal_endpoint_input.strip()
+
+active_fal_key = default_fal_key or st.session_state.saved_fal_key
+active_fal_endpoint = (
+    st.session_state.saved_fal_endpoint or default_fal_endpoint
+)
+
+if active_fal_key:
+  source_label = (
+      "Streamlit Secrets 連携中" if default_fal_key else "セッション保持中"
+  )
+  st.sidebar.caption(f"✅ fal.ai APIキー：{source_label}")
+else:
+  st.sidebar.caption("⚠️ fal.ai APIキー：未設定（従来生成にフォールバック）")
+
+st.sidebar.markdown("---")
+st.sidebar.markdown("### 🖼️ キャラクターアイコン設定")
 
 
 def image_to_data_url(pil_image, img_format="JPEG", quality=90):
@@ -249,7 +284,6 @@ def process_avatar_easy(uploaded_file, default_url, key_prefix):
   return default_url
 
 
-# 各アイコンアップローダーの配置
 yuuka_icon_file = st.sidebar.file_uploader(
     "ユウカのアイコン", type=["png", "jpg", "jpeg"], key="yuuka_up"
 )
@@ -320,7 +354,7 @@ for label, key_name in [
 
 
 def get_character_avatar(char_name):
-  c_name = str(char_name).strip()
+  c_name = str(char_name or "").strip()
   if "アオイ" in c_name:
     return st.session_state.aoi_avatar
   elif "ノア" in c_name:
@@ -332,7 +366,7 @@ def get_character_avatar(char_name):
 
 
 def get_character_base_image(char_name):
-  c_name = str(char_name).strip()
+  c_name = str(char_name or "").strip()
   if "アオイ" in c_name:
     return st.session_state.aoi_base_image
   elif "ノア" in c_name:
@@ -347,41 +381,45 @@ if st.sidebar.button("🗑️ チャット履歴をクリア"):
   st.session_state.messages = []
   st.rerun()
 
-if "messages" not in st.session_state:
-  st.session_state.messages = []
+
+def clean_json_text(text: str) -> str:
+  cleaned = re.sub(r"<think>.*?</think>", "", str(text or ""), flags=re.DOTALL)
+  cleaned = re.sub(r"```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+  cleaned = cleaned.replace("```", "")
+  # 配列やオブジェクト末尾の余分なカンマを軽く除去
+  cleaned = re.sub(r",\s*([\]}])", r"\1", cleaned)
+  return cleaned.strip()
 
 
 def parse_ai_items(content):
-  raw_content = str(content)
+  cleaned = clean_json_text(content)
   parsed_list = []
+
+  # 1. JSON配列 [...] を優先抽出
   try:
-    start_idx = raw_content.find("[")
-    end_idx = raw_content.rfind("]")
+    start_idx = cleaned.find("[")
+    end_idx = cleaned.rfind("]")
     if start_idx != -1 and end_idx != -1 and end_idx > start_idx:
-      json_str = raw_content[start_idx : end_idx + 1]
-      parsed_list = json.loads(json_str)
+      candidate = json.loads(cleaned[start_idx : end_idx + 1])
+      if isinstance(candidate, list):
+        parsed_list = [x for x in candidate if isinstance(x, dict)]
   except Exception:
     pass
 
-  if not isinstance(parsed_list, list) or not parsed_list:
+  # 2. 配列が取れなければ単体JSON {...} を抽出
+  if not parsed_list:
     try:
-      cleaned = re.sub(
-          r"<think>.*?</think>", "", raw_content, flags=re.DOTALL
-      )
       start_idx = cleaned.find("{")
       end_idx = cleaned.rfind("}")
       if start_idx != -1 and end_idx != -1 and end_idx > start_idx:
-        json_str = cleaned[start_idx : end_idx + 1]
-        single_parsed = json.loads(json_str)
+        single_parsed = json.loads(cleaned[start_idx : end_idx + 1])
         if isinstance(single_parsed, dict):
           parsed_list = [single_parsed]
     except Exception:
       pass
 
+  # 3. どれにも当てはまらない場合はプレーンテキストとして安全に1件化
   if not parsed_list:
-    cleaned = re.sub(
-        r"<think>.*?</think>", "", raw_content, flags=re.DOTALL
-    ).strip()
     detected_name = "ユウカ"
     if "アオイ" in cleaned:
       detected_name = "アオイ"
@@ -452,10 +490,9 @@ def build_image_url(
   if clean_val.startswith("http") or clean_val.startswith("data:"):
     return clean_val.split(" ")[0]
 
-  c_name = str(detected_name).strip()
+  c_name = str(detected_name or "").strip()
   base_img = get_character_base_image(c_name)
 
-  # ベース画像＆fal.aiキーがある場合は参照画像付き編集を優先
   if base_img and fal_key_val and fal_endpoint_val:
     edited_url = call_fal_image_edit(
         base_img, clean_val, fal_key_val, fal_endpoint_val
@@ -463,7 +500,6 @@ def build_image_url(
     if edited_url:
       return edited_url
 
-  # 未設定・失敗時は従来のPollinations URLへフォールバック
   anime_2d_base = (
       "2d anime illustration, crisp dark outlines, cel shaded anime, "
       "big expressive anime eyes, soft blush, warm cozy lighting, "
@@ -507,31 +543,43 @@ def prepare_ai_message_record(content, fal_key_val="", fal_endpoint_val=""):
   for idx, item in enumerate(parsed_list):
     if not isinstance(item, dict):
       continue
-    detected_name = str(item.get("Name", item.get("name", "ユウカ"))).strip()
-    display_text = str(
-        item.get("message", item.get("text", item.get("content", "")))
+    detected_name = str(
+        item.get("Name") or item.get("name") or item.get("キャラ") or "ユウカ"
     ).strip()
+    raw_msg = (
+        item.get("message")
+        or item.get("text")
+        or item.get("content")
+        or item.get("reply")
+        or ""
+    )
+    display_text = str(raw_msg).strip()
     if not display_text:
-      display_text = str(item)
+      display_text = "（返答テキストが空でした）"
 
     for marker in ["👗", "✨", "📍", "Time:", "Outfit:"]:
       if marker in display_text:
         display_text = display_text.split(marker)[0].strip()
 
     custom_img = (
-        item.get("Image", "")
-        or item.get("image", "")
-        or item.get("image_prompt", "")
+        item.get("Image")
+        or item.get("image")
+        or item.get("image_prompt")
+        or ""
     )
     img_url = ""
+    # 「みんな」など複数キャラ応答時は先頭キャラのみ画像生成して携帯描画の重さ・エラーを回避
     if idx == 0 and custom_img:
-      img_url = build_image_url(
-          detected_name,
-          custom_img,
-          fixed_seed=random.randint(1, 999999999),
-          fal_key_val=fal_key_val,
-          fal_endpoint_val=fal_endpoint_val,
-      )
+      try:
+        img_url = build_image_url(
+            detected_name,
+            custom_img,
+            fixed_seed=random.randint(1, 999999999),
+            fal_key_val=fal_key_val,
+            fal_endpoint_val=fal_endpoint_val,
+        )
+      except Exception:
+        img_url = ""
 
     items_data.append({
         "name": detected_name,
@@ -539,18 +587,27 @@ def prepare_ai_message_record(content, fal_key_val="", fal_endpoint_val=""):
         "image_url": img_url,
     })
 
+  if not items_data:
+    items_data = [{
+        "name": "ユウカ",
+        "text": str(content or "").strip() or "（応答がありませんでした）",
+        "image_url": "",
+    }]
+
   return {"role": "ai", "items": items_data}
 
 
 def render_prepared_ai_message(msg):
   for item in msg.get("items", []):
-    detected_name = item.get("name", "ユウカ")
-    display_text = item.get("text", "")
-    image_url = item.get("image_url", "")
+    if not isinstance(item, dict):
+      continue
+    detected_name = str(item.get("name", "ユウカ"))
+    display_text = str(item.get("text", ""))
+    image_url = str(item.get("image_url", "") or "")
     current_avatar = get_character_avatar(detected_name)
     img_html = (
         f'<div class="chat-img-container"><img src="{image_url}"'
-        f' class="chat-img" onerror="this.style.display=\'none\';"></div>'
+        f' class="chat-img" loading="lazy" onerror="this.style.display=\'none\';"></div>'
         if image_url
         else ""
     )
@@ -570,14 +627,14 @@ def render_prepared_ai_message(msg):
 
 # 過去のメッセージの描画
 for msg in st.session_state.messages:
-  if msg["role"] == "user":
+  if msg.get("role") == "user":
     st.markdown(
         f"""
         <div class="chat-row user">
             <img src="{st.session_state.user_avatar}" class="avatar">
             <div class="bubble-container">
                 <div class="sender-name">あなた</div>
-                <div class="bubble">{msg["content"]}</div>
+                <div class="bubble">{msg.get("content", "")}</div>
             </div>
         </div>
         """,
@@ -620,18 +677,26 @@ if prompt := st.chat_input("メッセージを入力... (ユウカ、アオイ�
     try:
       with st.spinner("考えています...（応答中）"):
         response = requests.post(
-            f"{api_base_url}/chat-messages", headers=headers, json=payload
+            f"{api_base_url}/chat-messages",
+            headers=headers,
+            json=payload,
+            timeout=120,
         )
       if response.status_code == 200:
         res_data = response.json()
         answer = res_data.get("answer", "（応答がありませんでした）")
         ai_record = prepare_ai_message_record(
             answer,
-            fal_key_val=fal_api_key,
-            fal_endpoint_val=fal_endpoint,
+            fal_key_val=active_fal_key,
+            fal_endpoint_val=active_fal_endpoint,
         )
         st.session_state.messages.append(ai_record)
         st.rerun()
+      elif response.status_code in (502, 503, 504):
+        st.warning(
+            "Difyサーバーが混み合っているか応答に時間がかかっています"
+            f"（{response.status_code}）。少し待ってからもう一度お試しください。"
+        )
       else:
         st.error(
             f"APIエラーが発生しました (ステータスコード:"
